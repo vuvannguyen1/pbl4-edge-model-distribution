@@ -50,6 +50,7 @@ from client.paths import (  # noqa: F401 - REPO_ROOT, DEFAULT_LABELS giữ đư�
 )
 from client.peer import PeerService, port_available
 from client.picker import pick_images
+from client.webrtc import WebRtcPeer, webrtc_available
 
 MAX_SWITCHES = 1
 
@@ -69,6 +70,10 @@ class Agent:
         self.free_storage_mb: float | None = None
         self.peer_port = config.peer_port  # 0 nếu không chia sẻ được
         self.peer_service: PeerService | None = None
+        # P2P với máy khác mạng: cần aiortc. `--peer-port 0` thì chỉ nhận, không chia sẻ.
+        self.use_webrtc = config.webrtc and webrtc_available()
+        self.shares_webrtc = self.use_webrtc and bool(config.peer_port)
+        self.webrtc: WebRtcPeer | None = None
         self.monitor: ServerMonitor | None = None
         self.info: DeviceInfo | None = None
         self.cache = ModelCache(self.cache_dir)  # step_device gắn runtime/cpu_arch hiện tại
@@ -101,12 +106,21 @@ class Agent:
         if cfg.peer_port and not port_available(cfg.peer_port):
             self.out(
                 f"  [cảnh báo] Cổng peer {cfg.peer_port} đang bị chương trình khác dùng; "
-                "đăng ký peer_port = null (không chia sẻ). Dùng --peer-port khác để chia sẻ."
+                "đăng ký peer_port = null (không chia sẻ qua HTTP trong LAN). Dùng --peer-port "
+                "khác để chia sẻ."
             )
             self.peer_port = 0
         self.out(f"  peer_port      : {self.peer_port or 'null (không chia sẻ)'}")
+        self.out(f"  P2P Internet   : {self._webrtc_status()}")
         self.free_storage_mb = info.free_storage_mb
         return info
+
+    def _webrtc_status(self) -> str:
+        if not self.config.webrtc:
+            return "tắt (--no-webrtc)"
+        if not self.use_webrtc:
+            return "không có (chạy `pip install aiortc` để P2P với máy khác mạng)"
+        return "WebRTC, nhận và chia sẻ" if self.shares_webrtc else "WebRTC, chỉ nhận"
 
     def step_register(self) -> None:
         cfg = self.config
@@ -119,6 +133,8 @@ class Agent:
             ram_mb=info.ram_mb,
             runtime=info.runtime,
             peer_port=self.peer_port or None,
+            webrtc=self.use_webrtc,
+            share=self.shares_webrtc,
         )
         response = self.api.register(payload)
         self.device_class = response["device_class"]
@@ -126,6 +142,8 @@ class Agent:
         self.out(f"  device_class   : {self.device_class}")
         self.out(f"  chunk_size     : {response['chunk_size']:,} byte")
         self.out(f"  peer_enabled   : {response['peer_enabled']}")
+        if self.use_webrtc and response["peer_enabled"]:
+            self.start_webrtc()
 
     def step_bandwidth(self) -> float | None:
         cfg = self.config
@@ -215,10 +233,16 @@ class Agent:
             return local[1], None
         if self.cache.get(variant["id"]) is None:
             self.cache.mark_partial(variant)  # file đang dùng được thì giữ complete
-        downloader = ChunkDownloader(self.api, self.config.device_id, log=self.out)
-        result = downloader.download(
-            response["request_id"], variant, response["plan"], self.cache_dir
+        downloader = ChunkDownloader(
+            self.api, self.config.device_id, log=self.out, webrtc=self.webrtc
         )
+        try:
+            result = downloader.download(
+                response["request_id"], variant, response["plan"], self.cache_dir
+            )
+        finally:
+            if self.webrtc is not None:
+                self.webrtc.close_links()
         try:
             self.cache.complete(variant)
         except ModelInvalid as exc:
@@ -329,25 +353,64 @@ class Agent:
     # ------------------------------------------------------------ peer (Phase 4)
 
     def start_peer_service(self) -> None:
-        """Bật peer service (một lần) sau khi có variant hoàn chỉnh đã kiểm hash."""
-        if not self.peer_port:
+        """Bật peer service (một lần) sau khi có variant hoàn chỉnh đã kiểm hash.
+
+        Cổng HTTP phục vụ máy cùng LAN; WebRTC đọc cùng kho chia sẻ đó cho máy khác mạng, nên cổng
+        HTTP không mở được thì vẫn giữ kho.
+        """
+        if not (self.peer_port or self.shares_webrtc):
             return
         if self.peer_service is None:
             service = PeerService(self.cache_dir, self.peer_port, log=self.out)
-            try:
-                service.start()
-            except OSError as exc:
-                self.out(
-                    f"  [cảnh báo] Không mở được cổng peer {self.peer_port}: {exc}. "
-                    "Máy khác sẽ tự tải lại từ server (fallback)."
-                )
-                return
+            if self.peer_port:
+                try:
+                    service.start()
+                except OSError as exc:
+                    self.out(
+                        f"  [cảnh báo] Không mở được cổng peer {self.peer_port}: {exc}. "
+                        "Máy khác sẽ tự tải lại từ server (fallback)."
+                    )
+                    if not self.shares_webrtc:
+                        return
             self.peer_service = service
         shared = self.peer_service.refresh()
         self.out(
-            f"  Peer service đang chạy ở cổng {self.peer_service.port}, chia sẻ: "
+            f"  Peer service đang chạy ở {self._peer_address()}, chia sẻ: "
             f"{', '.join(shared) or 'chưa có'}"
         )
+
+    def _peer_address(self) -> str:
+        parts = []
+        if self.peer_service is not None and self.peer_service.running:
+            parts.append(f"cổng {self.peer_service.port}")
+        if self.webrtc is not None and self.shares_webrtc:
+            parts.append("WebRTC (máy khác mạng, trình duyệt)")
+        return " và ".join(parts)
+
+    def start_webrtc(self) -> None:
+        """Bắt đầu nhận tin signaling; phải chạy trước khi tải miếng `webrtc://`."""
+        if self.webrtc is None:
+            self.webrtc = WebRtcPeer(
+                self.api.server_url,
+                self.config.device_id,
+                read_chunk=self._shared_chunk,
+                on_served=self._count_served,
+                log=self.out,
+            )
+            self.webrtc.start()
+
+    def _shared_chunk(self, variant_id: str, index: int) -> bytes | None:
+        service = self.peer_service
+        return service.read_chunk(variant_id, index) if service and self.shares_webrtc else None
+
+    def _count_served(self) -> None:
+        if self.peer_service is not None:
+            self.peer_service.count_served()
+
+    def stop_webrtc(self) -> None:
+        if self.webrtc is not None:
+            self.webrtc.stop()
+            self.webrtc = None
 
     def serve_forever(self) -> None:
         """Giữ tiến trình chạy để máy khác lấy miếng, đến khi bấm Ctrl+C."""
@@ -356,7 +419,7 @@ class Agent:
             return
         self.out("")
         self.out(
-            f"Đang phục vụ peer ở cổng {self.peer_service.port} "
+            f"Đang phục vụ peer ở {self._peer_address()} "
             f"({', '.join(self.peer_service.shared_ids())}). Bấm Ctrl+C để dừng."
         )
         if self.monitor is not None:
@@ -368,6 +431,7 @@ class Agent:
             self.out(f"Dừng peer service, đã gửi {self.peer_service.served} miếng cho máy khác.")
 
     def stop_peer_service(self) -> None:
+        self.stop_webrtc()
         if self.peer_service is not None:
             self.peer_service.stop()
             self.peer_service = None
@@ -517,6 +581,8 @@ class Agent:
         finally:
             if not self.config.serve:  # --serve: tiếp tục theo dõi trong lúc phục vụ peer
                 self.stop_monitor()
+            if self.peer_service is None:  # không chia sẻ gì: thôi nhận tin signaling
+                self.stop_webrtc()
 
     def _run_online(self, bandwidth: float | None) -> AgentResult:
         preferred = self.config.preferred_variant

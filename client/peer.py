@@ -110,6 +110,10 @@ class PeerService:
             data = f.read(size)
         return data if len(data) == size else None
 
+    def count_served(self) -> None:
+        with self._lock:
+            self.served += 1
+
     # ------------------------------------------------------------ HTTP
 
     def _handler(self) -> type[BaseHTTPRequestHandler]:
@@ -139,8 +143,7 @@ class PeerService:
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
-                with service._lock:
-                    service.served += 1
+                service.count_served()
                 service.log(
                     f"  [peer] gửi miếng {match.group(2)} của {match.group(1)} "
                     f"({len(data):,} byte) cho {self.client_address[0]}"

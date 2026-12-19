@@ -13,6 +13,15 @@
 | PBL4_HTTPS_PORT        | rỗng (`python -m server.serve` tự đặt) |
 | PBL4_HTTP_PORT         | rỗng (`python -m server.serve` tự đặt) |
 | PBL4_LINK_IP           | rỗng (`python -m server.serve` tự đặt) |
+| PBL4_PUBLIC_URL        | rỗng (`python -m server.serve --public-url/--tunnel` tự đặt) |
+| PBL4_STUN_URLS         | STUN của Google và Cloudflare; đặt rỗng để chỉ P2P trong LAN |
+| PBL4_TURN_URLS         | rỗng, ví dụ turn:turn.example.com:3478 (nhiều URL cách nhau dấu phẩy) |
+| PBL4_TURN_SECRET       | rỗng (coturn static-auth-secret) |
+| PBL4_TURN_USERNAME     | rỗng (tài khoản TURN cố định, khi không dùng secret) |
+| PBL4_TURN_CREDENTIAL   | rỗng |
+
+PBL4_PUBLIC_URL là link Internet cho người ở mạng khác (dashboard vẽ mã QR). Khác với
+PBL4_PUBLIC_BASE_URL: biến đó ép URL miếng trong mọi plan, kể cả của máy trong LAN.
 
 Đường dẫn tương đối tính từ gốc repo, không tính từ thư mục đang đứng.
 """
@@ -30,6 +39,9 @@ MODEL_CARDS_DIR = REPO_ROOT / "metadata" / "model_cards"
 
 CHUNK_SIZE = 1024 * 1024  # 1 MiB, theo Protocol 1.0
 PROTOCOL_VERSION = "1.0"
+
+# STUN chỉ trả lời "IP công khai của bạn là gì", không thấy nội dung model
+DEFAULT_STUN_URLS = "stun:stun.l.google.com:19302,stun:stun.cloudflare.com:3478"
 
 _TRUE_VALUES = {"1", "true", "yes", "on"}
 _FALSE_VALUES = {"0", "false", "no", "off"}
@@ -56,6 +68,21 @@ def _parse_non_negative(name: str, value: str) -> float:
     return number
 
 
+def _parse_urls(name: str, value: str, schemes: tuple[str, ...]) -> tuple[str, ...]:
+    urls = tuple(part.strip() for part in value.split(",") if part.strip())
+    for url in urls:
+        if not url.startswith(schemes):
+            raise ValueError(f"{name}: {url!r} phải bắt đầu bằng {' hoặc '.join(schemes)}")
+    return urls
+
+
+def _parse_public_url(value: str) -> str:
+    url = value.strip().rstrip("/")
+    if url and not url.startswith(("http://", "https://")):
+        raise ValueError(f"PBL4_PUBLIC_URL phải bắt đầu bằng http:// hoặc https://, nhận {value!r}")
+    return url
+
+
 def _parse_port(value: str) -> int | None:
     return int(value) if value.strip() else None
 
@@ -74,6 +101,13 @@ class Settings:
     # Cổng HTTP, để dashboard in link/QR đúng cả khi đang mở qua cổng HTTPS
     http_port: int | None = None
     link_ip: str = ""  # IP ghi trên link client; rỗng: IP của card mạng ra Internet
+    public_url: str = ""  # link Internet của server, cho máy khác mạng
+    # P2P WebRTC giữa hai máy khác mạng (server/ice.py); để trống thì chỉ nối được trong LAN
+    stun_urls: tuple[str, ...] = ()
+    turn_urls: tuple[str, ...] = ()
+    turn_secret: str = ""
+    turn_username: str = ""
+    turn_credential: str = ""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -95,6 +129,18 @@ class Settings:
             https_port=_parse_port(env.get("PBL4_HTTPS_PORT", "")),
             http_port=_parse_port(env.get("PBL4_HTTP_PORT", "")),
             link_ip=env.get("PBL4_LINK_IP", "").strip(),
+            public_url=_parse_public_url(env.get("PBL4_PUBLIC_URL", "")),
+            stun_urls=_parse_urls(
+                "PBL4_STUN_URLS",
+                env.get("PBL4_STUN_URLS", DEFAULT_STUN_URLS),
+                ("stun:", "stuns:"),
+            ),
+            turn_urls=_parse_urls(
+                "PBL4_TURN_URLS", env.get("PBL4_TURN_URLS", ""), ("turn:", "turns:")
+            ),
+            turn_secret=env.get("PBL4_TURN_SECRET", "").strip(),
+            turn_username=env.get("PBL4_TURN_USERNAME", "").strip(),
+            turn_credential=env.get("PBL4_TURN_CREDENTIAL", "").strip(),
         )
 
     @property

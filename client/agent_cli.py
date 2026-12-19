@@ -30,6 +30,11 @@ def parse_args(argv: Sequence[str] | None = None) -> AgentConfig:
     )
     parser.add_argument("--preferred-variant", default=None)
     parser.add_argument("--peer-port", type=int, default=9000, help="0 = không chia sẻ")
+    parser.add_argument(
+        "--no-webrtc",
+        action="store_true",
+        help="tắt P2P qua Internet (WebRTC, cần `pip install aiortc`); chỉ P2P HTTP trong LAN",
+    )
     parser.add_argument("--cache-dir", type=Path, default=None, help="mặc định data/client/<id>")
     parser.add_argument("--runs", type=int, default=20, help="số lần chạy để lấy trung vị")
     parser.add_argument(
@@ -85,4 +90,5 @@ def parse_args(argv: Sequence[str] | None = None) -> AgentConfig:
         labels=args.labels,
         refresh=args.refresh,
         mode=None if args.mode == "none" else args.mode,
+        webrtc=not args.no_webrtc,
     )

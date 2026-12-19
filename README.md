@@ -1,7 +1,7 @@
 # pbl4-edge-model-distribution
 
 Hệ thống phân phối model **phát hiện vật thể** (ONNX) cho điện thoại, laptop và thiết bị edge
-theo cấu hình và băng thông, có P2P giữa các thiết bị cùng cấu hình. PBL4.
+theo cấu hình và băng thông, có P2P giữa các thiết bị cùng mạng hoặc khác mạng. PBL4.
 
 - **Server** (Python FastAPI): đọc danh mục 10 model CV từ Registry (YOLOX nano→x, SSD
   MobileNet FP32/INT8, Faster R-CNN INT8, RetinaNet), chọn bản có mAP cao nhất mà thiết bị
@@ -46,6 +46,22 @@ Lệnh in đúng một link cho client và một link dashboard, theo IP của m
   link client thành `http://<IP>:8000/app/`, chỉ chụp được từng ảnh.
 - Chứng chỉ tạo một lần trong `data\certs\` (cần `pip install cryptography`, hoặc openssl có sẵn
   trong Git for Windows). Tham số: `--port 8000 --https-port 8443`, `--no-https`.
+
+### Máy ở mạng khác (qua Internet)
+
+```cmd
+tailscale funnel --bg 8000
+python -m server.serve --public-url https://<tên-máy>.<tailnet>.ts.net
+```
+
+Tailscale Funnel cho server một link HTTPS cố định mở được từ mọi nơi (4G, Wi-Fi khác); máy client
+không cần cài gì. Hai máy khác mạng xin cùng model sẽ gửi miếng thẳng cho nhau qua WebRTC (xuyên NAT
+nhờ STUN); mạng không đục lỗ được (nhiều mạng 4G/5G) thì đi qua TURN nếu đã cấu hình `PBL4_TURN_*`,
+không có thì tự lấy từ server. Client Python cần `pip install aiortc` để P2P khác mạng. Người vào từ
+Internet không mở được dashboard. Từng bước, TURN và client Python:
+[docs/guides/run_demo.md](docs/guides/run_demo.md) mục 7b.
+
+### Giao diện client
 
 Lần đầu mở link, người dùng đặt tên cho máy (hai máy đang hoạt động không được trùng tên), đổi lại
 được ở thẻ **Máy này**. Tên này hiện cho máy khác khi chia sẻ model. Giao diện client có 3 tab:
@@ -134,6 +150,7 @@ Tham số hay dùng:
 | `--bandwidth 2000` | Giả lập băng thông (kbps) thay vì đo bằng `/api/probe` |
 | `--preferred-variant mobilenetv2_int8` | Xin đúng một model, bỏ qua Selector |
 | `--peer-port 9000 --serve` | Chia sẻ model cho máy khác (P2P) và **chạy liên tục** đến khi bấm Ctrl+C |
+| `--no-webrtc` | Tắt P2P khác mạng (WebRTC, chỉ có khi đã cài `aiortc`) |
 | `--follow-switch` | Server bảo đổi sang model nhẹ hơn thì tự xin lại |
 | `--refresh` | Hỏi server dù máy đã có model hợp lệ |
 
@@ -243,6 +260,7 @@ Trên Termux: chạy cùng lệnh rồi mở `http://127.0.0.1:8080` bằng trì
 | Tình huống | Lệnh |
 |---|---|
 | Bật server + in link cho client | `python -m server.serve` |
+| Thêm link Internet cho máy khác mạng | `python -m server.serve --public-url https://<tên>.ts.net` (Tailscale Funnel) |
 | Client điện thoại/laptop | Mở `https://<IP>:8443/app/` (hoặc quét QR ở dashboard) |
 | Xem dashboard | Mở `http://<IP>:8000/` |
 | Sinh lại Model Card + Registry | `python tools\curate_detection_registry.py` |
@@ -414,8 +432,8 @@ Client sẽ tự đăng ký thông số thiết bị qua `/api/register`, xin mo
 
 | Thư mục | Nội dung |
 |---|---|
-| `server/` | FastAPI app: `main.py` lắp ráp app, `routes/` route Protocol 1.0 và trang web, `service.py` điều phối Registry, Selector, Planner, token bucket; `feedback/` ba luồng feedback; `admin_api.py` + `admin/` + `static/` là dashboard `/ui`; `webclient/` là giao diện client `/app`; `signaling.py` signaling WebRTC; `db/` CSDL; `serve.py` lệnh bật server + HTTPS + in link |
-| `client/` | Agent CLI (`agent.py`, `agent_cli.py`, `agent_types.py`), detect offline, chọn ảnh, theo dõi server, downloader, inference (`detection.py`: giải mã 4 định dạng model phát hiện vật thể), peer HTTP; `web_ui.py` + `webui_*.py` + `web/` là giao diện web cho client Python; `paths.py` đường dẫn dùng chung. Chạy độc lập, không import `server/` |
+| `server/` | FastAPI app: `main.py` lắp ráp app, `routes/` route Protocol 1.0 và trang web, `service.py` điều phối Registry, Selector, Planner, token bucket; `feedback/` ba luồng feedback; `admin_api.py` + `admin/` + `static/` là dashboard `/ui`; `webclient/` là giao diện client `/app`; `signaling.py` signaling WebRTC, `ice.py` STUN/TURN, `tunnel.py` link Internet, `access.py` chặn dashboard từ Internet; `db/` CSDL; `serve.py` lệnh bật server + HTTPS + in link |
+| `client/` | Agent CLI (`agent.py`, `agent_cli.py`, `agent_types.py`), detect offline, chọn ảnh, theo dõi server, downloader, inference (`detection.py`: giải mã 4 định dạng model phát hiện vật thể), peer HTTP (`peer.py`) và WebRTC (`webrtc.py`); `web_ui.py` + `webui_*.py` + `web/` là giao diện web cho client Python; `paths.py` đường dẫn dùng chung. Chạy độc lập, không import `server/` |
 | `metadata/` | `model_cards/`: Model Card của 10 model CV (sinh bằng `tools/curate_detection_registry.py`); `model_sources.json`: nguồn tải và SHA-256 của 10 model |
 | `client/web/shared/` | CSS, font, icon, JS dùng chung cho cả hai giao diện web (xem `docs/design-system.md`) |
 | `registry/`, `models/` | Registry sinh tự động, file `.onnx` (không commit) |

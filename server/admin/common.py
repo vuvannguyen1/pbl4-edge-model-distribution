@@ -101,8 +101,8 @@ def _model_card(variant_id: str) -> dict[str, Any] | None:
 
 
 def _peer_origin(service: DistributionService, device: Any) -> str | None:
-    """Nguồn peer server có thể giao cho máy khác: HTTP (client Python) hoặc WebRTC (trình duyệt
-    đang mở trang)."""
+    """Nguồn peer server có thể giao cho máy khác: HTTP (client Python) hoặc WebRTC (máy đang
+    online)."""
     if device.peer_origin:
         return device.peer_origin
     if device.webrtc_origin and service.signals.is_online(device.device_id):

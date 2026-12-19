@@ -6,6 +6,9 @@ kiểm mọi gói theo docs/protocol.schema.json.
 
 from __future__ import annotations
 
+import http.client
+import json
+import socket
 import time
 from collections.abc import Iterable, Sequence
 from typing import Any
@@ -39,8 +42,10 @@ def build_register(
     ram_mb: int,
     runtime: str,
     peer_port: int | None,
+    webrtc: bool = False,
+    share: bool = True,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "protocol_version": PROTOCOL_VERSION,
         "device_id": device_id,
         "platform": platform,
@@ -48,6 +53,22 @@ def build_register(
         "ram_mb": int(ram_mb),
         "runtime": runtime,
         "peer_port": peer_port or None,
+    }
+    if webrtc:  # trường tuỳ chọn: máy này nhận (và gửi, nếu share) miếng qua WebRTC
+        payload["capabilities"] = {"p2p": "webrtc", "share": share}
+    return payload
+
+
+def build_signal(
+    from_device: str, to_device: str, kind: str, session: str, data: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Tin nhắn mở kết nối WebRTC, server chuyển tiếp cho `to_device`."""
+    return {
+        "from_device": from_device,
+        "to_device": to_device,
+        "type": kind,
+        "session": session,
+        "data": data,
     }
 
 
@@ -235,6 +256,20 @@ class ApiClient:
     def feedback(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._post("/api/feedback", payload)
 
+    def signal(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/api/signal", payload)
+
+    def ice_servers(self, device_id: str) -> list[dict[str, Any]]:
+        """STUN/TURN để mở kết nối WebRTC, đúng dạng `iceServers` của WebRTC."""
+        url = f"{self.server_url}/api/ice/{quote(device_id, safe='')}"
+        try:
+            resp = self.session.get(url, timeout=self.timeout)
+        except requests.RequestException as exc:
+            raise ApiError(
+                None, "CONNECTION", f"Không kết nối được {self.server_url}: {exc}"
+            ) from exc
+        return self._parse(resp).get("ice_servers") or []
+
     def heartbeat(self, device_id: str, timeout_s: float = 2.0) -> bool:
         """Báo server máy này còn chạy (dashboard tính là đang hoạt động). Không ném lỗi."""
         url = f"{self.server_url}/admin-api/devices/{quote(device_id, safe='')}/heartbeat"
@@ -259,3 +294,48 @@ class ApiClient:
         except requests.RequestException as exc:
             raise ApiError(None, "CONNECTION", f"Không đo được băng thông: {exc}") from exc
         return total, time.perf_counter() - start
+
+
+class SignalPoller:
+    """Long-poll `/api/signal/<device_id>`, dừng được ngay từ luồng khác.
+
+    `requests` không huỷ được một request đang chờ. Nếu không huỷ, long-poll cũ còn sống tới 20 giây
+    sau khi dừng và lấy mất tin nhắn của lượt chạy mới cùng `device_id`.
+    """
+
+    def __init__(self, server_url: str, device_id: str, wait_s: float = 20.0) -> None:
+        parts = urlsplit(normalize_server_url(server_url))
+        secure = parts.scheme == "https"
+        self._connection_cls = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+        self._host, self._port = parts.hostname or "", parts.port
+        self._path = f"{parts.path}/api/signal/{quote(device_id, safe='')}?wait={wait_s:g}"
+        self._timeout = wait_s + 15
+        self._conn: http.client.HTTPConnection | None = None
+        self._aborted = False
+
+    def wait(self) -> list[dict[str, Any]]:
+        """Tin nhắn đang chờ; rỗng nếu hết giờ. Ném OSError khi mất kết nối hoặc server báo lỗi."""
+        conn = self._conn = self._connection_cls(self._host, self._port, timeout=self._timeout)
+        try:
+            conn.connect()
+            if self._aborted:
+                return []
+            conn.request("GET", self._path)
+            resp = conn.getresponse()
+            body = resp.read()
+            if resp.status != 200:
+                raise OSError(f"signaling HTTP {resp.status}")
+            return json.loads(body)["messages"]
+        except http.client.HTTPException as exc:
+            raise OSError(f"signaling: {exc}") from exc
+        finally:
+            conn.close()
+
+    def abort(self) -> None:
+        self._aborted = True
+        sock = self._conn.sock if self._conn is not None else None
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass  # đã đóng

@@ -43,6 +43,7 @@ class AgentConfig:
     # photo: server chọn model chạy một ảnh trong ~2,5 s trên máy này; live: ~5 khung/giây;
     # None: không lọc theo tốc độ (như protocol 1.0)
     mode: str | None = "photo"
+    webrtc: bool = True  # P2P với máy khác mạng và trình duyệt; tự tắt khi chưa cài aiortc
 
     def resolved_cache_dir(self) -> Path:
         return self.cache_dir or default_cache_dir(self.device_id)

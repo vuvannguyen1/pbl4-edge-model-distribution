@@ -25,6 +25,12 @@ dev = [
     "httpx",
 ]
 
+# client Python: P2P với máy khác mạng và với trình duyệt qua WebRTC (client/webrtc.py); thiếu thì
+# chỉ P2P bằng HTTP trong LAN
+p2p = [
+    "aiortc>=1.17",
+]
+
 # chấm bình luận bằng PhoBERT trên server; thiếu thì server chấm theo từ khoá (engine "lexicon")
 phobert = [
     "torch",

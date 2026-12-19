@@ -70,6 +70,7 @@ Biến môi trường (đặt bằng `set` trước khi chạy `uvicorn`):
 | `PBL4_REGISTRY_PATH` | `registry/model_registry.json` | Registry |
 | `PBL4_MODEL_STORE` | `models` | Thư mục chứa file `.onnx` |
 | `PBL4_DATA_DIR` | `data` | Nơi ghi log và feedback |
+| `PBL4_PUBLIC_URL`, `PBL4_STUN_URLS`, `PBL4_TURN_*` | xem mục 7b | P2P giữa hai máy khác mạng |
 
 Ví dụ giả lập mạng 2 Mbps để thấy thời gian tải thật:
 
@@ -263,6 +264,101 @@ python -m client.agent --server http://192.168.137.1:8000 --device-id laptopB --
 - Nếu URL trong plan bị sai host (ví dụ đi qua NAT), đặt
   `set PBL4_PUBLIC_BASE_URL=http://192.168.137.1:8000` trước khi chạy server.
 
+## 7b. P2P giữa hai máy khác mạng (qua Internet)
+
+Ví dụ: server và máy A ở nhà, máy B dùng 4G/5G hoặc Wi-Fi nhà khác. Cần hai thứ mà LAN không cần:
+**một link server mở được từ Internet** và (với mạng khó) **một TURN server**.
+
+### Bước 1. Link Internet cho server
+
+Cách đã dùng ổn định: **Tailscale Funnel** (miễn phí, link cố định, máy client không cài gì).
+
+1. Cài Tailscale, đăng nhập **tài khoản của chính mình** (`tailscale switch --list`: dấu `*` phải ở
+   tài khoản của mình; tài khoản dùng chung với người khác thì không bật Funnel trên đó).
+2. Một lần: `tailscale funnel --bg 8000`, mở link nó in ra để cho phép Funnel. Lệnh in link cố định dạng
+   `https://<tên-máy>.<tailnet>.ts.net`. Lần đầu có thể chờ vài phút mới mở được từ ngoài.
+3. Mỗi lần demo:
+
+```cmd
+python -m server.serve --public-url https://<tên-máy>.<tailnet>.ts.net
+```
+
+Tắt link công khai sau buổi demo: `tailscale funnel reset`.
+
+Cách khác: `python -m server.serve --tunnel` (Cloudflare Quick Tunnel, cần `cloudflared`). Không cần
+tài khoản, nhưng DNS của link mới thường 4-10 phút mới có, có link không bao giờ có; server chỉ in
+`LINK INTERNET ĐÃ MỞ ĐƯỢC` khi link mở được. Không nên dựa vào cách này cho buổi demo.
+
+### Bước 2. TURN cho mạng khó (nên có)
+
+Đo thực tế: hai Wi-Fi gia đình nối thẳng được, nhưng iPhone dùng 5G và một mạng gia đình khác thì không
+(NAT đối xứng). Khi đó dữ liệu phải đi qua TURN. Đã dùng gói miễn phí của Metered (500 MB/tháng, không
+cần thẻ; gói 20 GB cần thẻ):
+
+1. Đăng ký ở https://dashboard.metered.ca/signup?tool=turnserver, chọn gói không cần thẻ.
+2. **TURN Server → Add Credential → Show ICE Servers Array**: lấy username và credential.
+3. Thử ở trang Trickle ICE (https://webrtc.github.io/samples/src/content/peerconnection/trickle-ice/):
+   phải ra dòng loại `relay`.
+4. Tạo file `.bat` **ngoài thư mục repo** (credential không được lên Git):
+
+```bat
+@echo off
+chcp 65001 >nul
+cd /d <đường dẫn repo>
+set "PBL4_TURN_URLS=turn:global.relay.metered.ca:80,turn:global.relay.metered.ca:80?transport=tcp,turn:global.relay.metered.ca:443,turns:global.relay.metered.ca:443?transport=tcp"
+set "PBL4_TURN_USERNAME=<username>"
+set "PBL4_TURN_CREDENTIAL=<credential>"
+python -m server.serve --public-url https://<tên-máy>.<tailnet>.ts.net
+pause
+```
+
+Server in `TURN: turn:global.relay.metered.ca:80, ...` khi đọc được cấu hình, hoặc cảnh báo
+`TURN: có PBL4_TURN_URLS nhưng thiếu ...` khi thiếu tài khoản (TURN bị bỏ qua, chỉ dùng STUN).
+Chỉ lượt đi **qua TURN** mới tốn hạn mức (`yolox_nano` khoảng 4 MB/lượt); lượt nối thẳng không tốn.
+
+| Biến | Ý nghĩa |
+|---|---|
+| `PBL4_TURN_URLS` | Địa chỉ TURN, nhiều URL cách nhau dấu phẩy |
+| `PBL4_TURN_USERNAME`, `PBL4_TURN_CREDENTIAL` | Tài khoản cố định của nhà cung cấp; mọi client đều đọc được |
+| `PBL4_TURN_SECRET` | `static-auth-secret` của coturn tự dựng: server cấp tài khoản tạm 1 giờ cho từng thiết bị |
+| `PBL4_STUN_URLS` | Mặc định STUN của Google và Cloudflare. Đặt rỗng để chỉ P2P trong LAN |
+
+### Bước 3. Chạy demo
+
+1. **Máy A** (thường là chính máy server): mở `http://127.0.0.1:8000/app/`, Tuỳ chọn nâng cao → chọn
+   `yolox_nano` → **Xin model**, để tab mở. Dashboard → **Thiết bị & P2P**: A phải "Đang chia sẻ".
+2. **Máy B** (mạng khác): mở `https://<tên-máy>.<tailnet>.ts.net/app/` bằng cửa sổ ẩn danh, chọn
+   **đúng model như A** rồi **Xin model**. Server ghép P2P theo model, không theo cấu hình máy.
+3. Đọc dòng ghi chú dưới lưới miếng của B:
+
+| B hiện | Ý nghĩa |
+|---|---|
+| Ô **P**, `trực tiếp qua Internet` | P2P nối thẳng xuyên NAT nhờ STUN |
+| Ô **P**, `qua Internet, chuyển tiếp bằng TURN` | P2P có chuyển tiếp (dữ liệu mã hoá đầu cuối, TURN chỉ chuyển) |
+| Ô **P**, `trong mạng LAN` | Hai máy cùng mạng |
+| Ô **S**, `không nối được ... Máy này: ... Máy kia: ...` | Không có đường; dòng chẩn đoán cho biết NAT của từng bên. Tải từ server |
+
+Khi đang có nhiều máy giữ cùng model, server chia miếng cho các máy đó; máy nào không nối được thì
+các miếng của nó lấy từ server. Muốn kết quả rõ, chỉ để một máy gửi mở trang. Server khởi động lại thì
+trang `/app` tự đăng ký lại sau vài giây.
+
+**Client Python** cần `pip install aiortc` (hoặc `pip install -e .[p2p]`) trên cả hai máy, rồi dùng link
+Internet làm `--server`:
+
+```cmd
+python -m client.agent --server https://<tên-máy>.<tailnet>.ts.net --device-id laptopA --image samples\dog.jpg --peer-port 9000 --serve
+python -m client.agent --server https://<tên-máy>.<tailnet>.ts.net --device-id laptopB --image samples\dog.jpg --preferred-variant yolox_nano
+```
+
+Bước 1 in `P2P Internet: WebRTC, nhận và chia sẻ`. Hai client Python cùng LAN vẫn dùng HTTP cho nhanh;
+khác mạng thì plan ghi `webrtc://laptopA`. `--no-webrtc` để tắt, `--peer-port 0` để chỉ nhận. Client
+Python và trình duyệt cũng gửi miếng cho nhau được.
+
+**An toàn.** Ai có link Internet đều xin được model và đăng ký thiết bị, nên chỉ gửi link cho người
+cần. Dashboard và `/admin-api` không có đăng nhập nên bị chặn (403) với người vào từ Internet; chỉ mở
+được trong LAN hoặc trên máy server. Hai máy P2P biết IP công khai của nhau. Dùng proxy hay tunnel khác
+thì nó phải gửi header `X-Forwarded-For` (hoặc khai báo `--public-url`) để server nhận ra người ngoài.
+
 ## 8. Đọc log
 
 - Log server: console và `data\logs\server-YYYYMMDD.log`. Mỗi dòng của một lượt xin model bắt
@@ -289,6 +385,9 @@ findstr "r-0003" data\logs\server-20261014.log
 | Server báo `4 variant, 0 ready` hoặc thiếu file | Chưa tải model / chưa sinh Registry | `python tools\download_models.py` rồi `python tools\build_registry.py` |
 | Client nhận `INTERNAL: File model trên server không khớp Registry` | File `.onnx` đổi sau khi sinh Registry | Chạy lại `python tools\build_registry.py` (server tự nạp lại Registry) |
 | Máy khác không kết nối được server | Firewall hoặc sai IP | Mở firewall (mục 7), kiểm tra `ipconfig`, thử `curl http://192.168.137.1:8000/api/probe?size_kb=16 -o NUL` |
+| `Không mở được tunnel (chưa có cloudflared...)` | Chưa cài cloudflared | `winget install Cloudflare.cloudflared`, mở lại cmd |
+| Link `trycloudflare.com` báo `ERR_NAME_NOT_RESOLVED` | Mở link trước khi Cloudflare tạo xong DNS | Chờ server in `LINK INTERNET ĐÃ MỞ ĐƯỢC`. Máy đã mở sớm thì chờ thêm vài phút, hoặc chạy `ipconfig /flushdns` (điện thoại: bật tắt chế độ máy bay) |
+| Khác mạng, client ghi `không có đường trực tiếp` / `không mở được đường trực tiếp` | NAT đối xứng hoặc mạng chặn UDP | Vẫn tải được từ server; muốn P2P thì cấu hình TURN (mục 7b) |
 | P2P luôn fallback | AP isolation, firewall cổng peer, hoặc peer đã tắt | Bình thường với mạng chặn P2P; mở firewall cổng peer, dùng hotspot laptop |
 | Chữ tiếng Việt lỗi trong cmd | Code page cũ | `chcp 65001` |
 | Tải chậm bất thường với `localhost` | Windows thử IPv6 trước | Client đã tự đổi `localhost` thành `127.0.0.1`; có thể dùng thẳng `http://127.0.0.1:8000` |

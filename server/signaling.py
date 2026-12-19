@@ -1,9 +1,9 @@
-"""Signaling cho P2P WebRTC giữa các trình duyệt (trang /app).
+"""Signaling cho P2P WebRTC: trình duyệt (trang /app) và client Python có aiortc.
 
-Trình duyệt không mở được cổng như client Python, nên hai trình duyệt cùng lớp thiết bị trao
-miếng model qua WebRTC DataChannel. Server chỉ chuyển tiếp tin nhắn SDP (offer/answer) giữa
-chúng, không đọc nội dung; miếng model đi thẳng giữa hai máy trong mạng LAN và vẫn được kiểm
-SHA-256 như miếng tải từ server.
+Trình duyệt không mở được cổng, còn cổng của client Python thì máy khác mạng không gọi tới được, nên
+hai máy trao miếng model qua WebRTC DataChannel. Server chỉ chuyển tiếp SDP (offer/answer) và ICE
+candidate giữa chúng, không đọc nội dung; miếng model đi thẳng giữa hai máy, trong LAN hoặc qua
+Internet (STUN/TURN: server/ice.py), và vẫn được kiểm SHA-256 như miếng tải từ server.
 
 - `POST /api/signal`: gửi một `SignalMessage` cho thiết bị khác.
 - `GET /api/signal/{device_id}?wait=20`: long-poll lấy tin nhắn đang chờ. Trang /app gọi liên tục,

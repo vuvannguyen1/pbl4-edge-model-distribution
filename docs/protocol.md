@@ -29,7 +29,7 @@ Client                                Server                       Client khác 
 
 | Mục | Quy ước |
 |---|---|
-| Giao thức | HTTP/1.1, mạng nội bộ (cùng Wi-Fi hoặc hotspot laptop). Server mặc định cổng **8000**, peer mặc định cổng **9000** |
+| Giao thức | HTTP/1.1 trong mạng nội bộ (cùng Wi-Fi hoặc hotspot laptop); HTTPS khi vào server qua link Internet (mục 10.4). Server mặc định cổng **8000**, peer mặc định cổng **9000** |
 | Dữ liệu | JSON, mã hoá UTF-8, header `Content-Type: application/json`. Riêng miếng model và `/api/probe` trả dữ liệu nhị phân `application/octet-stream` |
 | Tên trường | snake_case. Server Python dùng Pydantic, khai báo tên trường đúng snake_case nên không cần đổi tên khi serialize |
 | Đơn vị | Ghi trong tên trường: `_bytes` (byte, số nguyên), `_ms` (mili giây), `_s` (giây), `_mb` (MB = 1.048.576 byte), `_kbps` (**1 kbps = 1.000 bit/giây**; 2 Mbps = 2000 kbps) |
@@ -129,7 +129,7 @@ Mỗi phần tử của `plan`:
 | `size_bytes` | integer | Kích thước miếng |
 | `sha256` | string | Mã băm của miếng, **lấy từ Registry của server** |
 | `source` | string | `server` hoặc `peer` |
-| `url` | string | Địa chỉ đầy đủ để tải miếng: `http://...` (server, peer Python) hoặc `webrtc://<device_id>/chunks/...` (peer trình duyệt, mục 10.3) |
+| `url` | string | Địa chỉ đầy đủ để tải miếng: `http(s)://...` (server), `http://...` (peer Python cùng LAN) hoặc `webrtc://<device_id>/chunks/...` (peer WebRTC, mục 10.3) |
 | `fallback_url` | string hoặc null | Với `peer`: địa chỉ tải lại từ server khi peer lỗi. Với `server`: `null` |
 
 ## 4. Giai đoạn 3 – Tải miếng và báo tiến độ
@@ -291,15 +291,16 @@ Mọi trường dưới đây là **tuỳ chọn**: client 1.0 không gửi thì
 | `threads` | integer | Số luồng suy luận (WASM đa luồng khi trang mở qua HTTPS) |
 | `webgpu` | boolean | Trình duyệt có WebGPU |
 | `camera` | boolean | Dùng được camera trực tiếp (cần HTTPS) |
-| `p2p` | string | `webrtc` (trình duyệt), `http` (có `peer_port`) hoặc `none` |
+| `p2p` | string | `webrtc` (trình duyệt, client Python có `aiortc`), `http` hoặc `none`. Client Python gửi `webrtc` kèm `peer_port` thì dùng được cả hai cách |
+| `share` | boolean | Mặc định `true`. `false`: chỉ nhận miếng qua WebRTC, server không giao máy này làm peer |
 
 `POST /api/register` nhận thêm `display_name` (tuỳ chọn, tối đa 32 ký tự, có dấu được): tên người
 dùng đặt cho máy, để biết model đến từ máy nào. Đây chỉ là nhãn, không phải đăng nhập; `device_id`
 vẫn là định danh. Máy không đặt tên thì hiện `device_id`. Hai máy đang hoạt động (liên lạc trong
 30 giây hoặc đang mở trang) không được trùng tên.
 
-`platform` thêm giá trị `web_desktop` (trình duyệt trên laptop/PC). Trình duyệt và client Python
-dùng hai cách truyền khác nhau nên không ghép P2P với nhau.
+`platform` thêm giá trị `web_desktop` (trình duyệt trên laptop/PC). Trình duyệt chỉ ghép P2P được với
+client Python có WebRTC (mục 10.3).
 
 ### 10.2 Chọn model theo chế độ dùng và khối `detection`
 
@@ -326,30 +327,62 @@ Khối `detection` (từ Model Card, `metadata/model_cards/`):
 
 Cài đặt tham chiếu: `client/detection.py` (Python), `server/webclient/js/worker.js` (trình duyệt).
 
-### 10.3 P2P giữa trình duyệt: WebRTC
+### 10.3 P2P qua WebRTC
 
 Server ghép P2P **theo model, không theo lớp thiết bị**: cùng variant là cùng một file và mỗi miếng
 đều được kiểm SHA-256, nên hai máy khác cấu hình vẫn chia sẻ được. Peer hợp lệ là máy khác đã có đủ
-variant, đang online, cùng cách truyền (trình duyệt với trình duyệt, Python với Python) và chưa bị
-cấm. Có peer thì **mọi miếng** trong `plan` lấy từ peer, chia đều nếu có nhiều máy; `fallback_url`
+variant, có chung một cách truyền với máy xin và chưa bị cấm:
+
+| Cách truyền | Khi nào |
+|---|---|
+| `http://<ip>:<peer_port>` | Hai client Python gọi thẳng được nhau: IP mà server thấy của cả hai đều là IP nội bộ (kể cả 100.64.0.0/10 của VPN). Được ưu tiên |
+| `webrtc://<device_id>` | Cả hai có `p2p` = `webrtc`, máy gửi đang online. Chạy được khi hai máy **khác mạng** |
+
+Có peer thì **mọi miếng** trong `plan` lấy từ peer, chia đều nếu có nhiều máy; `fallback_url`
 để lấy lại từ server khi peer lỗi. `ModelResponse` có thêm `peers` (`[{device_id, name}]`) để client
 báo nguồn nhận model.
 
-Trình duyệt không mở cổng được, nên miếng đi qua WebRTC DataChannel, server chỉ làm signaling:
+Trình duyệt không mở cổng được, còn cổng của client Python thì máy ngoài LAN không gọi tới được,
+nên miếng đi qua WebRTC DataChannel, server chỉ làm signaling:
 
 | Endpoint | Ý nghĩa |
 |---|---|
 | `POST /api/announce` | `{device_id, variants: [{variant_id, sha256}]}`: trang mở lại với model trong kho trình duyệt; SHA-256 khớp Registry thì server ghi nhận "đã có đủ" để giao làm peer. Trả `{ok, accepted, rejected}` |
-| `POST /api/signal` | `{from_device, to_device, type: offer/answer/candidate/bye, session, data}`: chuyển tiếp SDP, trả `{ok, delivered}`. `bye` gửi cho chính mình = đóng trang |
-| `GET /api/signal/{device_id}?wait=20` | Long-poll lấy tin nhắn. Trang `/app` gọi liên tục: máy chỉ được giao làm peer khi đang long-poll (hoặc vừa gọi trong 12 giây) |
+| `POST /api/signal` | `{from_device, to_device, type: offer/answer/candidate/bye, session, data}`: chuyển tiếp SDP và ICE candidate, trả `{ok, delivered}`. `bye` gửi cho chính mình = đóng trang |
+| `GET /api/signal/{device_id}?wait=20` | Long-poll lấy tin nhắn. Trang `/app` và client Python có WebRTC gọi liên tục: máy chỉ được giao làm peer khi đang long-poll (hoặc vừa gọi trong 12 giây) |
+| `GET /api/ice/{device_id}` | `{ice_servers: [{urls, username?, credential?}]}`: STUN/TURN, đúng dạng `RTCConfiguration.iceServers`. Chỉ trả cho thiết bị đã đăng ký; rỗng thì chỉ nối được trong LAN |
 
-Miếng peer trình duyệt có `url` `webrtc://<device_id>/chunks/<variant_id>/<index>` và `fallback_url`
+`data` của từng loại tin nhắn: `offer` = `{"sdp": {"type", "sdp"}, "name"}`, `answer` = `{"sdp"}`,
+`candidate` = `{"candidate": {candidate, sdpMid, sdpMLineIndex} | null}` (`null`: đã hết). Candidate
+gửi sau offer/answer của cùng phiên, có thể đến trước khi bên nhận xử lý xong SDP nên bên nhận phải
+giữ lại. Bên gửi đủ candidate ngay trong SDP (client Python) chỉ cần gửi `null`.
+
+Miếng peer WebRTC có `url` `webrtc://<device_id>/chunks/<variant_id>/<index>` và `fallback_url`
 về server như peer HTTP. Trên DataChannel `chunks`: bên xin gửi
 `{"op":"get","req","variant","index","offset","size"}`; bên có model trả
 `{"op":"chunk","req","size"}` rồi các khối nhị phân đủ `size` byte (hoặc `{"op":"error"}`). Bên
 nhận kiểm SHA-256 như miếng từ server. Chỉ báo `bad_chunks` khi **sai hash** (server ngừng giao
-peer đó); không nối được peer thì lấy lại từ `fallback_url` mà không báo, vì lỗi mạng của một
-trình duyệt không có nghĩa peer hỏng.
+peer đó); không nối được peer thì lấy lại từ `fallback_url` mà không báo, vì lỗi mạng giữa hai máy
+không có nghĩa peer hỏng. Kênh im lặng 20 giây khi đang chờ miếng thì coi là đứt: bỏ cả kênh, các
+miếng còn lại lấy từ server. Máy gửi trả tuần tự nên không đặt hạn theo từng miếng.
+
+### 10.4 Hai máy khác mạng
+
+Hai máy cần hai thứ mà LAN không cần:
+
+1. **Một server cả hai cùng gọi được**, để đăng ký, xin plan và signaling: server mở ra Internet
+   (`--public-url` với Tailscale Funnel, tên miền hay proxy riêng; hoặc `--tunnel`). Khi đó
+   `url`/`fallback_url` của server có dạng `https://`.
+2. **Đường đi xuyên NAT** cho DataChannel. Client thử theo thứ tự ICE: IP nội bộ, IP:cổng công khai
+   do STUN cho biết (đục lỗ NAT), cuối cùng là TURN nếu server có cấu hình. Không có đường nào thì
+   lấy miếng từ server.
+
+Dữ liệu trên DataChannel được mã hoá DTLS; STUN chỉ thấy địa chỉ, TURN chỉ chuyển tiếp dữ liệu đã mã
+hoá. Hai máy P2P biết IP công khai của nhau.
+
+Request từ Internet (có header proxy, hoặc IP công khai) chỉ dùng được `/app`, `/api/*`,
+`/ui/shared`, `GET /admin-api/variants` và heartbeat; dashboard và phần còn lại của `/admin-api` trả
+403 vì không có đăng nhập.
 
 ## 11. Lịch sử thay đổi
 
@@ -359,4 +392,5 @@ trình duyệt không có nghĩa peer hỏng.
 | 1.0 | 14/10/2026 | Sửa tài liệu, **không đổi định dạng tin nhắn**: server dùng Python FastAPI; danh mục model là Registry `registry/model_registry.json` thay cho `models/manifest.json`; `UNKNOWN_VARIANT` áp dụng cả với phiên bản chưa `ready`; cập nhật phân công |
 | 1.0 | 04/11/2026 | Chuyển sang bài toán phát hiện vật thể (10 model CV). Chỉ **thêm trường tuỳ chọn**, client cũ không vỡ: `capabilities`, `mode`, `target_fps`, khối `detection` và chất lượng `map50_95`, `platform` `web_desktop`, peer `webrtc://`, `/api/announce`, `/api/signal` (mục 10) |
 | 1.0 | 04/11/2026 | Theo `docs/notes/bug.md`, vẫn chỉ thêm trường tuỳ chọn: P2P ghép theo model (bỏ điều kiện cùng lớp) và lấy toàn bộ miếng từ peer; `display_name`, `NAME_TAKEN`, `peers`; đánh giá có `correct` tuỳ chọn, `final_score` |
+| 1.0 | 16/12/2026 | P2P khác mạng (mục 10.4), chỉ thêm trường tuỳ chọn: `capabilities.share`, `GET /api/ice/{device_id}`, tin nhắn `candidate`, client Python dùng được WebRTC và ghép được với trình duyệt; peer HTTP chỉ giao cho máy cùng mạng; `url`, `fallback_url`, `source_url` nhận `https://` |
 | 1.0 | 14/10/2026 | **Bổ sung, tương thích ngược**: `/api/feedback` nhận thêm đánh giá của người dùng (có `feedback_id`, mẫu 10 và 11); các tin nhắn cũ giữ nguyên |

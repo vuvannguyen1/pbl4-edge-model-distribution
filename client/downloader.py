@@ -5,6 +5,9 @@ Quy tắc (mục 8 của protocol):
   SHA-256 và so với `plan[].sha256`; khớp mới ghi vào file `.part` tại `offset`.
 - Sai hash hoặc lỗi mạng: ghi vào `bad_chunks` (index, source_url), thử lại từ
   `fallback_url` nếu có; tối đa 3 lần mỗi miếng.
+- Miếng `webrtc://` (máy khác mạng, trình duyệt) tải qua `client/webrtc.py`; không nối được thì
+  lấy từ `fallback_url` mà không báo `bad_chunks`: lỗi đường mạng giữa hai máy không có nghĩa peer
+  hỏng (mục 10.3). Sai hash thì vẫn báo.
 - Báo `/api/have` mỗi 4 miếng; `bandwidth_kbps` = số byte nhận từ server (đếm theo
   từng khối, kể cả miếng đang tải dở) chia thời gian kể từ lần báo trước; `null`
   nếu khoảng đó chỉ nhận từ peer.
@@ -43,12 +46,14 @@ from client.model_cache import (  # noqa: F401 - giữ đường import cũ
     verified_variants,
 )
 from client.paths import BYTES_PER_MB
+from client.webrtc import WebRtcError, WebRtcPeer
 
 MAX_PARALLEL = 4
 CHUNK_TIMEOUT_S = 10.0
 MAX_ATTEMPTS = 3
 REPORT_EVERY = 4
 READ_BLOCK = 64 * 1024
+WEBRTC_SCHEME = "webrtc://"
 
 Logger = Callable[[str], None]
 
@@ -94,6 +99,8 @@ def describe_error(exc: Exception) -> str:
         return "không kết nối được (peer tắt, firewall hoặc AP isolation)"
     if isinstance(exc, requests.Timeout):
         return "quá 10 s không nhận được dữ liệu"
+    if isinstance(exc, WebRtcError):
+        return str(exc)
     text = str(exc)
     return f"{type(exc).__name__}: {text[:120]}{'…' if len(text) > 120 else ''}"
 
@@ -117,8 +124,10 @@ class ChunkDownloader:
         max_attempts: int = MAX_ATTEMPTS,
         report_every: int = REPORT_EVERY,
         log: Logger = print,
+        webrtc: WebRtcPeer | None = None,
     ) -> None:
         self.api = api
+        self.webrtc = webrtc
         self.device_id = device_id
         self.max_workers = max(1, min(MAX_PARALLEL, max_workers))
         self.timeout_s = timeout_s
@@ -159,16 +168,26 @@ class ChunkDownloader:
                 parts.append(block)
             return b"".join(parts)
 
+    def _fetch_webrtc(self, url: str, item: dict[str, Any]) -> bytes:
+        if self.webrtc is None:
+            raise WebRtcError("máy này chưa bật WebRTC (pip install aiortc)")
+        return self.webrtc.fetch(url, item)
+
     def _download_chunk(
         self, item: dict[str, Any], writer: Callable[[int, bytes], None]
     ) -> ChunkOutcome:
         outcome = ChunkOutcome(index=item["index"], ok=False)
         for url, source in attempts_for(item, self.max_attempts):
             start = time.perf_counter()
+            over_webrtc = url.startswith(WEBRTC_SCHEME)
             try:
-                data = self._fetch(url, item["size_bytes"], from_server=source == "server")
+                if over_webrtc:
+                    data = self._fetch_webrtc(url, item)
+                else:
+                    data = self._fetch(url, item["size_bytes"], from_server=source == "server")
             except (requests.RequestException, OSError) as exc:
-                outcome.bad.append((item["index"], url))
+                if not over_webrtc:
+                    outcome.bad.append((item["index"], url))
                 outcome.errors.append(f"{source} {url}: {describe_error(exc)}")
                 continue
             digest = hashlib.sha256(data).hexdigest()

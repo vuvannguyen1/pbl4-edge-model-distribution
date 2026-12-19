@@ -18,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from server.config import Settings
 from server.errors import ProtocolError, bad_request, error_body
+from server.netinfo import real_ip
 
 logger = logging.getLogger("pbl4.server")
 
@@ -117,7 +118,7 @@ def parse_model(model_cls: type[M], data: Any) -> M:
 
 
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else ""
+    return real_ip(request.client)
 
 
 def base_url_for(request: Request, settings: Settings) -> str:

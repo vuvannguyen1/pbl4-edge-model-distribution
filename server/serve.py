@@ -4,6 +4,8 @@ Chạy trên máy server, tại thư mục gốc repo:
     python -m server.serve                  # HTTP 8000 + HTTPS 8443
     python -m server.serve --no-https       # chỉ HTTP
     python -m server.serve --port 8000 --https-port 8443
+    python -m server.serve --tunnel         # thêm link Internet, cho máy khác mạng
+    python -m server.serve --public-url https://pbl4.example.com   # đã có tên miền/proxy riêng
 
 | Link                          | Dùng được                                              |
 |-------------------------------|--------------------------------------------------------|
@@ -14,8 +16,9 @@ Chạy trên máy server, tại thư mục gốc repo:
 Cổng HTTPS dùng chứng chỉ tự ký, tạo một lần trong data/certs/ (cần `pip install cryptography`
 hoặc có openssl, Git for Windows có sẵn). Cổng này chỉ giải mã TLS rồi chuyển nguyên byte sang cổng
 HTTP trong cùng tiến trình: vẫn một server, một trạng thái, dashboard thấy mọi thiết bị.
-Client Python (client.agent, client.web_ui) vẫn dùng cổng HTTP như cũ, vì Protocol 1.0 yêu cầu URL
-miếng là http://. Lệnh `uvicorn server.main:app ...` cũ vẫn chạy được, chỉ thiếu cổng HTTPS.
+Client Python (client.agent, client.web_ui) trong LAN vẫn dùng cổng HTTP như cũ, vì không tin chứng
+chỉ tự ký; link Internet của --tunnel có chứng chỉ hợp lệ nên client Python dùng được. Lệnh
+`uvicorn server.main:app ...` cũ vẫn chạy được, chỉ thiếu cổng HTTPS.
 """
 
 from __future__ import annotations
@@ -34,8 +37,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from server import tunnel as internet_tunnel
 from server.config import REPO_ROOT
-from server.netinfo import lan_ipv4
+from server.netinfo import forget_forwarded, lan_ipv4, remember_forwarded
 
 DEFAULT_PORT = 8000
 DEFAULT_HTTPS_PORT = 8443
@@ -164,8 +168,9 @@ async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
 def tls_forwarder(target_host: str, target_port: int):
     """Handler cho asyncio.start_server(ssl=...): chuyển nguyên byte sang cổng HTTP.
 
-    Server thấy request đến từ 127.0.0.1 với Host là cổng HTTPS; trang /app luôn tải miếng cùng
-    origin nên không phụ thuộc URL server ghi trong plan.
+    Kết nối nội bộ đến từ 127.0.0.1, nên ghi lại IP thật (`netinfo.real_ip`): để chặn dashboard với
+    người ngoài và ghép P2P đúng. Trang /app luôn tải miếng cùng origin nên không phụ thuộc URL
+    server ghi trong plan.
     """
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -174,7 +179,12 @@ def tls_forwarder(target_host: str, target_port: int):
         except OSError:
             writer.close()
             return
-        await asyncio.gather(_pipe(reader, up_writer), _pipe(up_reader, writer))
+        local_port = up_writer.get_extra_info("sockname")[1]
+        remember_forwarded(local_port, writer.get_extra_info("peername")[0])
+        try:
+            await asyncio.gather(_pipe(reader, up_writer), _pipe(up_reader, writer))
+        finally:
+            forget_forwarded(local_port)
 
     return handle
 
@@ -182,8 +192,9 @@ def tls_forwarder(target_host: str, target_port: int):
 # ---------------------------------------------------------------- chạy
 
 
-def banner(ip: str | None, port: int, https_port: int | None) -> str:
-    """Một link cho client, một link dashboard, theo IP của mạng đang dùng."""
+def banner(ip: str | None, port: int, https_port: int | None, public_url: str | None = None) -> str:
+    """Một link cho client, một link dashboard, theo IP của mạng đang dùng; thêm link Internet
+    nếu có."""
     host = ip or "<IP máy server>"
     client = f"https://{host}:{https_port}/app/" if https_port else f"http://{host}:{port}/app/"
     lines = [
@@ -192,6 +203,9 @@ def banner(ip: str | None, port: int, https_port: int | None) -> str:
         f" Link cho client (điện thoại, laptop cùng mạng): {client}",
         f" Link dashboard của server:                      http://{host}:{port}/",
     ]
+    if public_url:
+        lines.append(f" Link cho client KHÁC MẠNG (qua Internet):       {public_url}/app/")
+        lines.append(" Từ Internet không mở được dashboard; ai có link trên đều xin được model.")
     if https_port:
         lines.append(" Lần đầu mở link client, trình duyệt cảnh báo: Nâng cao -> Tiếp tục.")
     ports = f"{port},{https_port}" if https_port else str(port)
@@ -228,7 +242,10 @@ def _ignore_connection_reset(loop: asyncio.AbstractEventLoop, context: dict) -> 
         loop.default_exception_handler(context)
 
 
-async def _serve(server, host: str, https_port: int | None, ssl_ctx, ip: str | None) -> None:
+async def _serve(
+    server, host: str, https_port: int | None, ssl_ctx, ip: str | None, public_url: str | None
+) -> None:
+    tunnel = internet_tunnel.current
     asyncio.get_running_loop().set_exception_handler(_ignore_connection_reset)
     forwarder = None
     if ssl_ctx is not None:
@@ -240,7 +257,19 @@ async def _serve(server, host: str, https_port: int | None, ssl_ctx, ip: str | N
     while not server.started and not task.done():
         await asyncio.sleep(0.1)
     if server.started:
-        print(banner(ip, server.config.port, https_port if forwarder else None), flush=True)
+        shown_port = https_port if forwarder else None
+        # link của --tunnel chưa có DNS ngay: in riêng khi mở được
+        print(
+            banner(ip, server.config.port, shown_port, None if tunnel else public_url), flush=True
+        )
+        if tunnel is not None:
+            print(
+                " Link Internet: đang chờ Cloudflare tạo DNS (thường 4-10 phút), sẽ in ở đây khi "
+                "mở được.\n"
+                " ĐỪNG tắt server trong lúc chờ: bật lại là có link khác và phải chờ từ đầu.\n",
+                flush=True,
+            )
+            internet_tunnel.announce_when_ready(tunnel, lambda text: print(text, flush=True))
         threading.Thread(target=_preload_phobert, daemon=True).start()
     try:
         await task
@@ -258,7 +287,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--ip", default=None, help="IP in trên link; mặc định: IP của card mạng ra Internet"
     )
+    internet = parser.add_mutually_exclusive_group()
+    internet.add_argument(
+        "--tunnel",
+        action="store_true",
+        help="tạo link Internet bằng Cloudflare Quick Tunnel (cần cloudflared) cho máy khác mạng",
+    )
+    internet.add_argument(
+        "--public-url",
+        default=None,
+        help="link Internet có sẵn của server (tên miền, reverse proxy, tunnel riêng)",
+    )
     args = parser.parse_args(argv)
+    if args.public_url and not args.public_url.startswith(("http://", "https://")):
+        parser.error("--public-url phải bắt đầu bằng http:// hoặc https://")
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
@@ -285,13 +327,27 @@ def main(argv: list[str] | None = None) -> int:
     else:
         os.environ.pop("PBL4_HTTPS_PORT", None)
 
+    if args.public_url:
+        os.environ["PBL4_PUBLIC_URL"] = args.public_url
+    elif args.tunnel:
+        print("Đang mở tunnel Internet (cloudflared)...", flush=True)
+        try:
+            internet_tunnel.current = internet_tunnel.open_tunnel(args.port)
+            os.environ["PBL4_PUBLIC_URL"] = internet_tunnel.current.url
+        except (RuntimeError, OSError) as exc:
+            print(f"[cảnh báo] Không mở được tunnel ({exc}); chỉ chạy trong LAN.", flush=True)
+    public_url = os.environ.get("PBL4_PUBLIC_URL", "").strip().rstrip("/") or None
+
     import uvicorn
 
     server = uvicorn.Server(uvicorn.Config("server.main:app", host=args.host, port=args.port))
     try:
-        asyncio.run(_serve(server, args.host, args.https_port, ssl_ctx, link_ip))
+        asyncio.run(_serve(server, args.host, args.https_port, ssl_ctx, link_ip, public_url))
     except KeyboardInterrupt:
         pass
+    finally:
+        if internet_tunnel.current is not None:
+            internet_tunnel.current.stop()
     return 0
 
 

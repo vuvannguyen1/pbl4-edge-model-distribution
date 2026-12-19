@@ -190,7 +190,7 @@ async function ensureRegistered(steps) {
   state.registered = true;
   state.deviceClass = reg.device_class;
   setConn(true, `Đã kết nối · ${reg.device_class}`);
-  state.p2p?.start(); // đã đăng ký: nhận tin signaling, làm peer cho máy cùng lớp
+  state.p2p?.start(); // đã đăng ký: nhận tin signaling, làm peer cho máy khác
   renderDeviceInfo();
   steps?.set("register", "done", reg.device_class);
   return reg;
@@ -424,7 +424,7 @@ async function activate(bytes, variant) {
   if (state.photo) await detectPhoto(state.photo);
 }
 
-// Báo server các model đang có, để máy cùng loại tải P2P từ máy này
+// Báo server các model đang có, để máy khác tải P2P từ máy này
 async function announceLocal() {
   if (!state.registered || !state.local.length) return;
   try {
@@ -795,7 +795,7 @@ function renderDeviceInfo() {
     ["Chạy model", `onnxruntime-web · ${d ? d.threads : info.threads} luồng${info.threads > 1 ? "" : " (mở bản HTTPS để chạy đa luồng)"}`],
     ["Băng thông", state.bandwidth ? fmt.kbps(state.bandwidth) : "đo khi xin model"],
     ["Camera trực tiếp", info.camera ? badge("success", "Dùng được") : badge("warning", "Cần mở bản HTTPS")],
-    ["Chia sẻ P2P", info.webrtc ? "WebRTC với mọi máy xin cùng model, khi trang đang mở" : "Trình duyệt không hỗ trợ WebRTC"],
+    ["Chia sẻ P2P", info.webrtc ? "WebRTC với mọi máy xin cùng model, cùng mạng hoặc qua Internet, khi trang đang mở" : "Trình duyệt không hỗ trợ WebRTC"],
   ];
   clear($("device-info"), rows.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]));
 }
@@ -1100,7 +1100,14 @@ async function init() {
   await refreshLocal();
   loadVariants();
   if (deviceInfo().webrtc) {
-    state.p2p = new P2P({ deviceId: state.deviceId, getName: () => state.name, getBytes: getBytesForPeer, onChange: renderShare });
+    state.p2p = new P2P({
+      deviceId: state.deviceId,
+      getName: () => state.name,
+      getBytes: getBytesForPeer,
+      onChange: renderShare,
+      // server vừa khởi động lại: đăng ký và khai báo model lại, không bắt người dùng tải lại trang
+      onUnregistered: () => (state.name ? ensureRegistered(null).then(announceLocal).catch(() => setConn(false)) : Promise.resolve()),
+    });
   }
 
   if (!state.name) {

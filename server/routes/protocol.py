@@ -16,11 +16,14 @@ from server.http_utils import (
     parse_model,
     read_json,
 )
+from server.ice import ice_servers
 from server.ratelimit import TokenBucket
 from server.schemas import (
     AnnounceRequest,
     FeedbackRequest,
     HaveRequest,
+    IceResponse,
+    IceServer,
     ManualFeedbackRequest,
     ModelRequest,
     RegisterRequest,
@@ -117,6 +120,15 @@ def add_protocol_routes(
             raise ProtocolError("UNKNOWN_DEVICE", f"Thiết bị '{device_id}' chưa đăng ký.")
         messages = await service.signals.wait(device_id, wait, request.is_disconnected)
         return JSONResponse({"messages": messages})
+
+    @app.get("/api/ice/{device_id}")
+    async def ice(device_id: str) -> JSONResponse:
+        # chỉ thiết bị đã đăng ký: danh sách có thể kèm tài khoản TURN
+        if service.devices.get(device_id) is None:
+            raise ProtocolError("UNKNOWN_DEVICE", f"Thiết bị '{device_id}' chưa đăng ký.")
+        servers = [IceServer(**item) for item in ice_servers(settings, device_id)]
+        # bỏ username/credential khi không có: trình duyệt từ chối giá trị null
+        return JSONResponse(IceResponse(ice_servers=servers).model_dump(exclude_none=True))
 
     @app.post("/api/user-feedback")
     async def user_feedback_endpoint(request: Request) -> JSONResponse:

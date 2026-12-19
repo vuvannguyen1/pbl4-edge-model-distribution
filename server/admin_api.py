@@ -65,6 +65,7 @@ from server.netinfo import lan_ipv4
 from server.registry import READY, write_text_atomic
 from server.service import DistributionService
 from server.state import url_origin
+from server.tunnel import is_ready
 
 logger = logging.getLogger("pbl4.server.admin")
 
@@ -189,7 +190,8 @@ def devices(request: Request) -> dict[str, Any]:
                 "last_seen": last_seen,
                 "last_seen_age_s": _age_s(last_seen, now),
                 "complete_variants": complete,
-                "peer_banned": device.peer_origin in banned if device.peer_origin else False,
+                "peer_banned": bool({device.peer_origin, device.webrtc_origin} & banned),
+                "webrtc": device.speaks_webrtc,
                 "sharing": device.device_id in sharing,
                 "active": _is_active(service, device.device_id, sharing, now),
                 "request_count": len(own),
@@ -219,7 +221,14 @@ def links(request: Request) -> dict[str, Any]:
             "note": "Chỉ chụp từng ảnh. Muốn camera trực tiếp: bật server bằng "
             "python -m server.serve.",
         }
-    return {**link, "https_port": settings.https_port, "http_port": http_port}
+    public = f"{settings.public_url}/app/" if settings.public_url else None
+    return {
+        **link,
+        "https_port": settings.https_port,
+        "http_port": http_port,
+        "public_url": public,
+        "public_ready": is_ready(settings.public_url),
+    }
 
 
 @router.post("/devices/{device_id}/heartbeat")

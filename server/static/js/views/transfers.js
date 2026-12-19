@@ -144,7 +144,7 @@ function detailView(main, rid) {
                   { class: "alert-list" },
                   peers.map((origin) => {
                     const banned = r.plan.some((p) => p.origin === origin && p.origin_banned);
-                    const kind = origin.startsWith("webrtc://") ? "WebRTC (trình duyệt)" : "HTTP (client Python)";
+                    const kind = origin.startsWith("webrtc://") ? "WebRTC (cùng LAN hoặc qua Internet)" : "HTTP (client Python, cùng LAN)";
                     const name = r.plan.find((p) => p.origin === origin)?.peer_name;
                     return h("li", { class: banned ? "is-danger" : "is-neutral" }, name ? `${name} · ` : "", h("span", { class: "mono" }, origin), ` · ${kind}`, banned ? " · đã bị cấm (gửi sai hash)" : "");
                   }),

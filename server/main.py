@@ -10,12 +10,15 @@ nghiệp vụ nằm trong `server/service.py`.
 from __future__ import annotations
 
 import logging
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI
 
+from server.access import ExternalAccessGuard
 from server.admin_api import router as admin_router
 from server.config import MODEL_CARDS_DIR, PROTOCOL_VERSION, Settings
 from server.http_utils import JSONResponse, add_exception_handlers
+from server.ice import turn_problem
 from server.logging_setup import setup_logging
 from server.ratelimit import TokenBucket
 from server.registry import Registry
@@ -89,12 +92,21 @@ def create_app(settings: Settings | None = None, selector: ModelSelector | None 
         CLIENT_PATH,
     )
 
+    problem = turn_problem(settings)
+    if problem:
+        logger.warning("TURN: %s", problem)
+    elif settings.turn_urls:
+        logger.info("TURN: %s", ", ".join(settings.turn_urls))
+
     # Thứ tự dưới đây là một phần của hành vi: route /api, router /admin-api, rồi các mount
     # giao diện (xem server/routes/web.py).
     add_exception_handlers(app)
     add_protocol_routes(app, service, settings, bucket)
     app.include_router(admin_router)
     add_web_routes(app, settings)
+    app.add_middleware(
+        ExternalAccessGuard, public_host=urlsplit(settings.public_url).hostname or ""
+    )
 
     return app
 

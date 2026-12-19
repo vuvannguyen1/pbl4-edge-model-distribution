@@ -88,15 +88,24 @@ class Device:
 
     @property
     def p2p_transport(self) -> str:
-        """`http` (có peer_port), `webrtc` (trình duyệt) hoặc `none`."""
+        """Cách chia sẻ chính: `http` (có peer_port), `webrtc` hoặc `none`. Client Python có thể
+        dùng cả hai: HTTP cho máy cùng LAN, WebRTC cho máy khác mạng."""
         if self.peer_port is not None:
             return "http"
         return str(self.capabilities.get("p2p") or "none")
 
     @property
+    def speaks_webrtc(self) -> bool:
+        """Mở được DataChannel: trình duyệt, hoặc client Python có cài aiortc."""
+        return self.capabilities.get("p2p") == "webrtc"
+
+    @property
     def webrtc_origin(self) -> str | None:
-        """`webrtc://<device_id>`: nguồn miếng qua DataChannel, server làm signaling."""
-        return f"webrtc://{self.device_id}" if self.p2p_transport == "webrtc" else None
+        """`webrtc://<device_id>`: nguồn miếng qua DataChannel, server làm signaling. `None` nếu
+        thiết bị không nói WebRTC hoặc chỉ nhận, không chia sẻ."""
+        if not self.speaks_webrtc or not self.capabilities.get("share", True):
+            return None
+        return f"webrtc://{self.device_id}"
 
     @property
     def peer_origin(self) -> str | None:
