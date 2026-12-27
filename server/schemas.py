@@ -25,9 +25,10 @@ from pydantic import (
 DeviceId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,32}$")]
 VariantId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,64}$")]
 Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-HttpUrl = Annotated[str, StringConstraints(pattern=r"^http://")]
-# Miếng từ peer: HTTP (client Python) hoặc WebRTC DataChannel (trình duyệt, webrtc://<device_id>/...)
-ChunkUrl = Annotated[str, StringConstraints(pattern=r"^(http|webrtc)://")]
+# https:// khi client vào server qua link Internet (tunnel, reverse proxy)
+HttpUrl = Annotated[str, StringConstraints(pattern=r"^https?://")]
+# Miếng từ peer: HTTP (client Python cùng LAN) hoặc WebRTC DataChannel (webrtc://<device_id>/...)
+ChunkUrl = Annotated[str, StringConstraints(pattern=r"^(https?|webrtc)://")]
 NonEmptyStr = Annotated[str, StringConstraints(min_length=1)]
 Ratio = Annotated[float, Field(ge=0, le=1)]
 NullableRatio = Annotated[float | None, Field(ge=0, le=1)]
@@ -66,6 +67,7 @@ class Capabilities(_Incoming):
     webgpu: bool = False
     camera: bool = False
     p2p: Literal["webrtc", "http", "none"] = "none"  # cách thiết bị chia sẻ miếng cho máy khác
+    share: bool = True  # False: chỉ nhận miếng qua WebRTC, không gửi cho máy khác
 
 
 # Tên người dùng đặt cho máy (tiếng Việt được), khác `device_id` chỉ gồm ký tự không dấu
@@ -325,13 +327,25 @@ SessionId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
 
 
 class SignalMessage(_Incoming):
-    """Tin nhắn trao đổi SDP giữa hai trình duyệt; server chỉ chuyển tiếp, không đọc `data`."""
+    """Tin nhắn SDP/ICE giữa hai máy; server chỉ chuyển tiếp, không đọc `data`."""
 
     from_device: DeviceId
     to_device: DeviceId
     type: Literal["offer", "answer", "candidate", "bye"]
     session: SessionId
     data: dict[str, Any] | None = None
+
+
+class IceServer(_Outgoing):
+    urls: list[NonEmptyStr]
+    username: str | None = None
+    credential: str | None = None
+
+
+class IceResponse(_Outgoing):
+    """STUN/TURN để mở kết nối WebRTC. Rỗng: chỉ nối được hai máy cùng LAN."""
+
+    ice_servers: list[IceServer]
 
 
 # ---------------------------------------------------------------- Lỗi

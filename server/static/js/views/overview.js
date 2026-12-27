@@ -28,24 +28,44 @@ function copyButton(url) {
   );
 }
 
-function renderLink(link) {
+function linkPanel(url, caption, ...notes) {
   return h(
     "div",
     { class: "link-panel" },
     h(
       "figure",
       { class: "qr-box" },
-      qrCode(link.url, `Mã QR của ${link.url}`) || h("p", { class: "muted" }, "Không vẽ được mã QR."),
-      h("figcaption", { class: "small muted" }, "Quét bằng camera điện thoại"),
+      qrCode(url, `Mã QR của ${url}`) || h("p", { class: "muted" }, "Không vẽ được mã QR."),
+      h("figcaption", { class: "small muted" }, caption),
     ),
     h(
       "div",
       { class: "stack" },
-      h("p", { class: "row" }, h("span", { class: "link-main mono wrap-anywhere" }, link.url), copyButton(link.url)),
-      h("p", { class: "small" }, link.note),
-      h("p", { class: "small muted" }, "Điện thoại/laptop phải cùng mạng với máy server. Mở link là đặt tên máy, xin model và dùng camera; không cần cài gì."),
+      h("p", { class: "row" }, h("span", { class: "link-main mono wrap-anywhere" }, url), copyButton(url)),
+      notes,
     ),
   );
+}
+
+function renderLink(link) {
+  const lan = linkPanel(
+    link.url,
+    link.public_url ? "Cùng mạng với server" : "Quét bằng camera điện thoại",
+    h("p", { class: "small" }, link.note),
+    h("p", { class: "small muted" }, "Điện thoại/laptop phải cùng mạng với máy server. Mở link là đặt tên máy, xin model và dùng camera; không cần cài gì."),
+  );
+  if (!link.public_url) return lan;
+  if (!link.public_ready) {
+    // chưa cho quét: mở sớm thì điện thoại nhớ lỗi "không tìm thấy trang" thêm một lúc
+    return h("div", { class: "stack" }, lan, h("p", { class: "small" }, "Link Internet: đang chờ Cloudflare tạo DNS (thường 4–10 phút). Mã QR tự hiện ở đây khi mở được; đừng tắt server."));
+  }
+  const internet = linkPanel(
+    link.public_url,
+    "Khác mạng (qua Internet)",
+    h("p", { class: "small" }, "Cho máy ở mạng khác (4G, Wi-Fi nhà khác). Máy có model gửi thẳng cho máy xin model qua Internet."),
+    h("p", { class: "small muted" }, "Ai có link này đều xin được model. Dashboard không mở được từ link này."),
+  );
+  return h("div", { class: "stack" }, lan, internet);
 }
 
 function kpi(iconName, label, value, note) {

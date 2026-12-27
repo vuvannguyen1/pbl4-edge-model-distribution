@@ -4,15 +4,15 @@ import { card, deviceActivity, pageHead, requestLink, variantLink } from "./comm
 
 function peerCell(d) {
   if (d.p2p_transport === "webrtc") {
-    const line = h("span", { class: "small muted" }, "WebRTC · trình duyệt");
+    const line = h("span", { class: "small muted" }, d.runtime_family === "onnxruntime-web" ? "WebRTC · trình duyệt" : "WebRTC · client Python");
     if (d.peer_banned) return h("div", { class: "stack", style: "gap:4px" }, badge("danger", "Bị cấm (gửi sai)"), line);
-    if (!d.online) return h("div", { class: "stack", style: "gap:4px" }, badge("neutral", "Đã đóng trang", "wifi-slash"), line);
+    if (!d.online) return h("div", { class: "stack", style: "gap:4px" }, badge("neutral", "Đã ngắt", "wifi-slash"), line);
     if (d.sharing) return h("div", { class: "stack", style: "gap:4px" }, badge("success", "Đang chia sẻ", "share-network"), line);
     return h("div", { class: "stack", style: "gap:4px" }, badge("info", "Online, chưa có model", "wifi-high"), line);
   }
   if (!d.peer_origin) return badge("neutral", "Không mở cổng peer");
   if (d.peer_banned) return h("div", { class: "stack", style: "gap:4px" }, badge("danger", "Bị cấm (gửi sai)"), h("span", { class: "mono small" }, d.peer_origin));
-  if (d.sharing) return h("div", { class: "stack", style: "gap:4px" }, badge("success", "Đang chia sẻ", "share-network"), h("span", { class: "mono small" }, d.peer_origin));
+  if (d.sharing) return h("div", { class: "stack", style: "gap:4px" }, badge("success", "Đang chia sẻ", "share-network"), h("span", { class: "mono small" }, d.peer_origin), d.webrtc ? h("span", { class: "small muted" }, "+ WebRTC cho máy khác mạng") : null);
   return h("div", { class: "stack", style: "gap:4px" }, badge("neutral", "Chưa có model đủ"), h("span", { class: "mono small" }, d.peer_origin));
 }
 
@@ -26,7 +26,7 @@ export default {
     main.append(
       pageHead(
         "Thiết bị & P2P",
-        "Máy nào đã có đủ model thì gửi được cho máy khác xin cùng model, kể cả khác cấu hình: trình duyệt qua WebRTC khi đang mở trang /app, client Python qua cổng HTTP. Lớp thiết bị chỉ dùng để chọn model.",
+        "Máy nào đã có đủ model thì gửi được cho máy khác xin cùng model, kể cả khác cấu hình: trình duyệt qua WebRTC khi đang mở trang /app; client Python qua cổng HTTP trong LAN, qua WebRTC khi khác mạng (cần aiortc). Lớp thiết bị chỉ dùng để chọn model.",
       ),
       list.el,
     );
@@ -57,7 +57,7 @@ export default {
                   "div",
                   { class: "stack", style: "gap:2px" },
                   h("span", {}, `${d.platform} · ${d.cpu_arch} · RAM ${fmt.num(d.ram_mb / 1024)} GB`),
-                  h("span", { class: "small muted" }, `${d.runtime}${d.capabilities?.threads ? ` · ${d.capabilities.threads} luồng` : ""}`),
+                  h("span", { class: "small muted" }, `${d.runtime}${d.runtime_family === "onnxruntime-web" && d.capabilities?.threads ? ` · ${d.capabilities.threads} luồng` : ""}`),
                   h("span", { class: "small muted" }, `Suy luận ${d.speed_source} ${fmt.num(d.ms_per_gflop)} ms/GFLOP`),
                 ),
             },

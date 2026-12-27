@@ -1,7 +1,7 @@
 # pbl4-edge-model-distribution
 
 Hệ thống phân phối model **phát hiện vật thể** (ONNX) cho điện thoại, laptop và thiết bị edge
-theo cấu hình và băng thông, có P2P giữa các thiết bị cùng cấu hình. PBL4.
+theo cấu hình và băng thông, có P2P giữa các thiết bị cùng mạng hoặc khác mạng. PBL4.
 
 - **Server** (Python FastAPI): đọc danh mục 10 model CV từ Registry (YOLOX nano→x, SSD
   MobileNet FP32/INT8, Faster R-CNN INT8, RetinaNet), chọn bản có mAP cao nhất mà thiết bị
@@ -47,6 +47,22 @@ Lệnh in đúng một link cho client và một link dashboard, theo IP của m
 - Chứng chỉ tạo một lần trong `data\certs\` (cần `pip install cryptography`, hoặc openssl có sẵn
   trong Git for Windows). Tham số: `--port 8000 --https-port 8443`, `--no-https`.
 
+### Máy ở mạng khác (qua Internet)
+
+```cmd
+tailscale funnel --bg 8000
+python -m server.serve --public-url https://<tên-máy>.<tailnet>.ts.net
+```
+
+Tailscale Funnel cho server một link HTTPS cố định mở được từ mọi nơi (4G, Wi-Fi khác); máy client
+không cần cài gì. Hai máy khác mạng xin cùng model sẽ gửi miếng thẳng cho nhau qua WebRTC (xuyên NAT
+nhờ STUN); mạng không đục lỗ được (nhiều mạng 4G/5G) thì đi qua TURN nếu đã cấu hình `PBL4_TURN_*`,
+không có thì tự lấy từ server. Client Python cần `pip install aiortc` để P2P khác mạng. Người vào từ
+Internet không mở được dashboard. Từng bước, TURN và client Python:
+[docs/guides/run_demo.md](docs/guides/run_demo.md) mục 7b.
+
+### Giao diện client
+
 Lần đầu mở link, người dùng đặt tên cho máy (hai máy đang hoạt động không được trùng tên), đổi lại
 được ở thẻ **Máy này**. Tên này hiện cho máy khác khi chia sẻ model. Giao diện client có 3 tab:
 
@@ -60,7 +76,7 @@ Lần đầu mở link, người dùng đặt tên cho máy (hai máy đang ho�
 
 Mọi lệnh chạy trong `cmd` tại thư mục gốc repo (Windows). Chạy `chcp 65001` trước nếu chữ tiếng
 Việt bị lỗi. Ví dụ dưới dùng server ở `http://127.0.0.1:8000`; chạy trên hai máy thì thay bằng IP
-LAN của máy server, ví dụ `http://192.168.137.1:8000` (xem [docs/run_demo.md](docs/run_demo.md)
+LAN của máy server, ví dụ `http://192.168.137.1:8000` (xem [docs/guides/run_demo.md](docs/guides/run_demo.md)
 mục 7 về hotspot và firewall).
 
 ### 1. Cài đặt (một lần)
@@ -134,6 +150,7 @@ Tham số hay dùng:
 | `--bandwidth 2000` | Giả lập băng thông (kbps) thay vì đo bằng `/api/probe` |
 | `--preferred-variant mobilenetv2_int8` | Xin đúng một model, bỏ qua Selector |
 | `--peer-port 9000 --serve` | Chia sẻ model cho máy khác (P2P) và **chạy liên tục** đến khi bấm Ctrl+C |
+| `--no-webrtc` | Tắt P2P khác mạng (WebRTC, chỉ có khi đã cài `aiortc`) |
 | `--follow-switch` | Server bảo đổi sang model nhẹ hơn thì tự xin lại |
 | `--refresh` | Hỏi server dù máy đã có model hợp lệ |
 
@@ -243,6 +260,7 @@ Trên Termux: chạy cùng lệnh rồi mở `http://127.0.0.1:8080` bằng trì
 | Tình huống | Lệnh |
 |---|---|
 | Bật server + in link cho client | `python -m server.serve` |
+| Thêm link Internet cho máy khác mạng | `python -m server.serve --public-url https://<tên>.ts.net` (Tailscale Funnel) |
 | Client điện thoại/laptop | Mở `https://<IP>:8443/app/` (hoặc quét QR ở dashboard) |
 | Xem dashboard | Mở `http://<IP>:8000/` |
 | Sinh lại Model Card + Registry | `python tools\curate_detection_registry.py` |
@@ -255,7 +273,7 @@ Trên Termux: chạy cùng lệnh rồi mở `http://127.0.0.1:8080` bằng trì
 | Tải lại model từ đầu | `rmdir /s /q data\client\laptopB` rồi chạy lại `client.agent` |
 
 Hướng dẫn demo đầy đủ (các mức băng thông, P2P, fallback, nhận diện offline, hotspot, đọc log,
-lỗi hay gặp): **[docs/run_demo.md](docs/run_demo.md)**.
+lỗi hay gặp): **[docs/guides/run_demo.md](docs/guides/run_demo.md)**.
 
 Kiểm thử: `python -m pytest -q`.
 
@@ -414,13 +432,14 @@ Client sẽ tự đăng ký thông số thiết bị qua `/api/register`, xin mo
 
 | Thư mục | Nội dung |
 |---|---|
-| `server/` | FastAPI app, Registry, Selector, Planner, token bucket, feedback; `admin_api.py` + `static/` là dashboard `/ui`; `webclient/` là giao diện client `/app`; `signaling.py` signaling WebRTC; `serve.py` lệnh bật server + HTTPS + in link |
-| `client/` | Agent CLI, detect offline, chọn ảnh, theo dõi server, downloader, inference (`detection.py`: giải mã 4 định dạng model phát hiện vật thể), peer HTTP; `web_ui.py` + `web/` là giao diện web cho client Python |
-| `metadata/model_cards/` | Model Card của 10 model CV (sinh bằng `tools/curate_detection_registry.py`) |
+| `server/` | FastAPI app: `main.py` lắp ráp app, `routes/` route Protocol 1.0 và trang web, `service.py` điều phối Registry, Selector, Planner, token bucket; `feedback/` ba luồng feedback; `admin_api.py` + `admin/` + `static/` là dashboard `/ui`; `webclient/` là giao diện client `/app`; `signaling.py` signaling WebRTC, `ice.py` STUN/TURN, `tunnel.py` link Internet, `access.py` chặn dashboard từ Internet; `db/` CSDL; `serve.py` lệnh bật server + HTTPS + in link |
+| `client/` | Agent CLI (`agent.py`, `agent_cli.py`, `agent_types.py`), detect offline, chọn ảnh, theo dõi server, downloader, inference (`detection.py`: giải mã 4 định dạng model phát hiện vật thể), peer HTTP (`peer.py`) và WebRTC (`webrtc.py`); `web_ui.py` + `webui_*.py` + `web/` là giao diện web cho client Python; `paths.py` đường dẫn dùng chung. Chạy độc lập, không import `server/` |
+| `metadata/` | `model_cards/`: Model Card của 10 model CV (sinh bằng `tools/curate_detection_registry.py`); `model_sources.json`: nguồn tải và SHA-256 của 10 model |
 | `client/web/shared/` | CSS, font, icon, JS dùng chung cho cả hai giao diện web (xem `docs/design-system.md`) |
-| `design-system/` | Kết quả gốc của skill ui-ux-pro-max |
 | `registry/`, `models/` | Registry sinh tự động, file `.onnx` (không commit) |
-| `tools/` | Tải model, sinh Registry, tải nhãn/ảnh, kiểm file mẫu giao thức |
-| `docs/` | Giao thức, schema, gói mẫu, hướng dẫn demo, báo cáo triển khai |
+| `selector/` | `feedback_classifier.py` chấm nhận xét (server dùng lúc chạy); `predict.py`, `retrain.py`, `train.py` là ML Selector thử nghiệm; `artifacts/` chứa PhoBERT và model selector |
+| `training/`, `notebooks/` | Script và notebook huấn luyện ML Selector, PhoBERT |
+| `tools/` | Tải model, sinh Registry, tải nhãn/ảnh, kiểm file mẫu giao thức, đồng bộ `data/` vào CSDL |
+| `docs/` | `protocol.md`, `protocol.schema.json`, `examples/`: giao thức; `guides/`: lệnh và kịch bản demo (`lenh.md`, `run_demo.md`); `design/`: tài liệu thiết kế và yêu cầu; `reports/`: báo cáo triển khai; `notes/`; `design-system.md` + `design-system/`: giao diện; `ai-skills/`: hướng dẫn cho AI khi viết Version 1 |
 | `tests/` | Bộ test `pytest` |
 | `data/` | Log, feedback, cache client (sinh lúc chạy, không commit) |

@@ -115,6 +115,8 @@ async function fetchServerChunk(url) {
   }
 }
 
+const ROUTE_TEXT = { lan: "trong mạng LAN", internet: "trực tiếp qua Internet", relay: "qua Internet, chuyển tiếp bằng TURN" };
+
 const peerOf = (url) => (url.startsWith("webrtc://") ? url.slice("webrtc://".length).split("/")[0] : null);
 
 // onProgress(items, received, note): items = [{index, source, received, bad, peer}] cho lưới miếng
@@ -139,11 +141,17 @@ export async function download({ deviceId, resp, bandwidth, p2p, onProgress }) {
     if (!links.has(peer)) {
       links.set(
         peer,
-        (p2p ? p2p.connect(peer) : Promise.reject(new Error("trình duyệt không hỗ trợ WebRTC"))).catch((err) => {
-          notes.push(`Peer ${peer}: ${err.message}; lấy các miếng đó từ server.`);
-          onProgress(items, received.length, notes);
-          return null;
-        }),
+        (p2p ? p2p.connect(peer) : Promise.reject(new Error("trình duyệt không hỗ trợ WebRTC"))).then(
+          (link) => {
+            if (link.route) notes.push(`Đã nối P2P tới ${peer}: ${ROUTE_TEXT[link.route]}.`);
+            return link;
+          },
+          (err) => {
+            notes.push(`Peer ${peer}: ${err.message}; lấy các miếng đó từ server.`);
+            onProgress(items, received.length, notes);
+            return null;
+          },
+        ),
       );
     }
     return links.get(peer);
